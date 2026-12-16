@@ -24,7 +24,7 @@ struct AcFanApp: App {
 struct AcFanScreen: View {
     var body: some View {
         AcFanWebView()
-            .ignoresSafeArea(.container, edges: .all)
+            .ignoresSafeArea(.container, edges: .bottom)
     }
 }
 
@@ -33,8 +33,10 @@ struct AcFanWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.navigationDelegate = context.coordinator
+        wv.uiDelegate = context.coordinator
         context.coordinator.webView = wv
         wv.allowsBackForwardNavigationGestures = true
 
@@ -45,7 +47,9 @@ struct AcFanWebView: UIViewRepresentable {
                      for: .valueChanged)
         wv.scrollView.refreshControl = rc
 
-        let start: () -> Void = { wv.load(URL(string: siteBase + homePath)!) }
+        let start: () -> Void = {
+            wv.load(URLRequest(url: URL(string: siteBase + homePath)!))
+        }
 
         // 内置广告拦截：编译 blockerlist.json 并挂到 WKWebView。
         // 规则编译完成后再加载首屏，避免首次请求抢在规则生效前发出。
@@ -55,10 +59,12 @@ struct AcFanWebView: UIViewRepresentable {
                 forIdentifier: "acfan-noad",
                 encodedContentRuleList: json
             ) { ruleList, _ in
-                if let ruleList = ruleList {
-                    wv.configuration.userContentController.add(ruleList)
+                DispatchQueue.main.async {
+                    if let ruleList = ruleList {
+                        wv.configuration.userContentController.add(ruleList)
+                    }
+                    start()
                 }
-                start()
             }
         } else {
             start()
@@ -69,11 +75,19 @@ struct AcFanWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-final class Coordinator: NSObject, WKNavigationDelegate {
+final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     weak var webView: WKWebView?
 
     @objc func refreshDidBegin(_ sender: UIRefreshControl) {
-        webView?.reload()
+        guard let webView else {
+            sender.endRefreshing()
+            return
+        }
+        if webView.url == nil {
+            webView.load(URLRequest(url: URL(string: siteBase + homePath)!))
+        } else {
+            webView.reload()
+        }
     }
 
     // 首页 / 启动页广告页 → 原地重定向到帖子列表
@@ -86,7 +100,7 @@ final class Coordinator: NSObject, WKNavigationDelegate {
             if host.hasSuffix(siteHostSuffix) && homePaths.contains(comp.path) {
                 decisionHandler(.cancel)
                 if let target = URL(string: siteBase + homePath) {
-                    webView.load(target)
+                    webView.load(URLRequest(url: target))
                 }
                 return
             }
@@ -106,6 +120,12 @@ final class Coordinator: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.scrollView.refreshControl?.endRefreshing()
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
         webView.scrollView.refreshControl?.endRefreshing()
     }
 
